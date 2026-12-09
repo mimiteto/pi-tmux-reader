@@ -55,7 +55,15 @@ Examples:
 /tmux-reader :1 -n all                 # window 1 of pi's own session, full scrollback
 ```
 
-Tab completion suggests subcommands, sessions, windows (by index and by name), panes and flags.
+Completion works one level at a time, as you type:
+
+- A session with more than one pane is suggested as `session:`. A session with a single pane is suggested as its plain name.
+- After `session:`, the windows are suggested, by index and by name. A window with more than one pane is suggested as `session:window.`.
+- After `session:window.`, the pane numbers are suggested.
+- When only one session or split window matches what you've typed, the level below it is listed too. For example, `/tmux-reader stag` shows `staging:` and its windows.
+- Subcommands, flags and `-n` values are suggested as well.
+
+Accepting a suggestion closes the menu. Type the next character to see the next level. Typing `:` or `.` yourself keeps the menu open. A trailing `:` or `.` is still a valid target: `dev:` reads the whole session and `dev:1.` reads the whole window.
 
 ### Behaviour
 

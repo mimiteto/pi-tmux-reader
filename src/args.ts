@@ -39,12 +39,27 @@ export class ArgsError extends Error {
 	}
 }
 
-/** Shell-like tokenizer: whitespace separated, supports '...' and "..." quoting and backslash escapes. */
-export function tokenize(input: string): string[] {
+interface Scan {
+	/** Unquoted token values. */
+	tokens: string[];
+	/** Offset in the input where each token starts. */
+	starts: number[];
+	/** Quote still open at the end of the input. */
+	openQuote?: '"' | "'";
+	/** The input ends in whitespace outside quotes, i.e. no token is being typed. */
+	endsInSpace: boolean;
+}
+
+/** Shell-like scan: whitespace separated, '...' and "..." quoting, backslash escapes. */
+function scan(input: string): Scan {
 	const tokens: string[] = [];
+	const starts: number[] = [];
 	let current = "";
-	let inToken = false;
+	let start = -1;
 	let quote: '"' | "'" | undefined;
+	const begin = (i: number) => {
+		if (start === -1) start = i;
+	};
 	for (let i = 0; i < input.length; i++) {
 		const ch = input[i]!;
 		if (quote) {
@@ -58,23 +73,47 @@ export function tokenize(input: string): string[] {
 			continue;
 		}
 		if (ch === '"' || ch === "'") {
+			begin(i);
 			quote = ch;
-			inToken = true;
 		} else if (ch === "\\" && i + 1 < input.length) {
+			begin(i);
 			current += input[++i];
-			inToken = true;
 		} else if (/\s/.test(ch)) {
-			if (inToken) tokens.push(current);
+			if (start !== -1) {
+				tokens.push(current);
+				starts.push(start);
+			}
 			current = "";
-			inToken = false;
+			start = -1;
 		} else {
+			begin(i);
 			current += ch;
-			inToken = true;
 		}
 	}
-	if (quote) throw new ArgsError(`unterminated ${quote} quote`);
-	if (inToken) tokens.push(current);
+	const endsInSpace = start === -1;
+	if (!endsInSpace) {
+		tokens.push(current);
+		starts.push(start);
+	}
+	return { tokens, starts, ...(quote ? { openQuote: quote } : {}), endsInSpace };
+}
+
+/** Split command arguments into tokens. */
+export function tokenize(input: string): string[] {
+	const { tokens, openQuote } = scan(input);
+	if (openQuote) throw new ArgsError(`unterminated ${openQuote} quote`);
 	return tokens;
+}
+
+/**
+ * Split partially typed arguments for completion: `head` is the raw text
+ * before the token being typed, `token` its unquoted value so far (an open
+ * quote is allowed), and `previous` the unquoted tokens before it.
+ */
+export function splitForCompletion(input: string): { head: string; token: string; previous: string[] } {
+	const { tokens, starts, endsInSpace } = scan(input);
+	if (endsInSpace) return { head: input, token: "", previous: tokens };
+	return { head: input.slice(0, starts.at(-1)), token: tokens.at(-1)!, previous: tokens.slice(0, -1) };
 }
 
 export function parseLineCount(value: string): LineCount {
