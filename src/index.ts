@@ -9,6 +9,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { ArgsError, parseArgs, USAGE } from "./args.ts";
 import { captureTargets, formatForModel, summarize, totalLines, totalPanes, type TargetCapture } from "./capture.ts";
 import { formatInventory } from "./list.ts";
+import { registerRenderer } from "./render.ts";
 import { TargetError } from "./targets.ts";
 import { createTmuxRunner, guardRunner, listAllPanes, TmuxWriteRefusedError, type TmuxRunner } from "./tmux.ts";
 
@@ -65,6 +66,8 @@ export function createTmuxReader(deps: TmuxReaderDeps = {}) {
 		const run = guardRunner(deps.run ?? createTmuxRunner());
 		/** Snapshots waiting for the next user prompt. */
 		let pending: TargetCapture[] = [];
+
+		registerRenderer(pi, CUSTOM_TYPE);
 
 		const refreshWidget = (ctx: ExtensionContext) => {
 			if (!ctx.hasUI) return;
@@ -134,6 +137,10 @@ export function createTmuxReader(deps: TmuxReaderDeps = {}) {
 								`Captured ${captures.map(summarize).join(", ")}. It will be attached to your next prompt.`,
 							);
 							return;
+						}
+						default: {
+							const unreachable: never = cmd;
+							throw new Error(`unhandled command ${JSON.stringify(unreachable)}`);
 						}
 					}
 				} catch (error) {
