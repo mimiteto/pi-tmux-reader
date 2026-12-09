@@ -34,7 +34,7 @@ pi -e git:github.com/mimiteto/pi-tmux-reader
 | `-n`, `--lines N\|all`    | lines per pane, counted from the bottom. Default **1000**. `all` reads the whole scrollback |
 | `-s`, `--session NAME`    | session, given explicitly so `:` and `.` in names are not parsed          |
 | `-w`, `--window NAME\|IDX` | window                                                                   |
-| `-p`, `--pane IDX\|%id`    | pane                                                                     |
+| `-p`, `--pane IDX\|%id`    | pane; a `%id` needs no `--window`                                        |
 
 | Subcommand | Effect                                                          |
 |------------|-----------------------------------------------------------------|
@@ -61,17 +61,18 @@ Tab completion suggests subcommands, sessions, windows (by index and by name), p
 
 - **Preload only.** The command captures the panes immediately and holds the snapshot. Nothing goes to the model and no turn starts. A widget above the editor shows what is pending.
 - **Attached to the next prompt.** When you send your next prompt, the captures go with it as a separate message. Each pane is wrapped in a `<tmux_pane …>` block that carries its target, pane id, window name, current command and line counts. The transcript shows a one-line summary. Expand the message to see the full captured text.
-- If the agent is still running when you send that prompt, the capture is queued with your message, as a steer or a follow-up to match.
+- If the agent is still running when you send that prompt, your prompt is queued. The capture is then added at the turn boundary right before the queued prompt is delivered, so the model gets both in the same turn.
 - Calling the command several times adds to the pending captures. The next prompt takes all of them, and they are sent once.
 - The captures stay in memory. They are dropped on `/reload`, `/new`, `/resume` and on exit.
 - If pi runs inside tmux, reading a whole session or window skips pi's own pane. Name that pane directly if you want it.
+- A target with nothing new to capture (only pi's own pane, or panes already captured by an earlier target in the same command) is reported and not queued.
 
 ### How windows and panes are matched
 
 - A number such as `dev:2` matches a window index first and falls back to a window name.
 - If two windows share a name, you get an error that lists their indexes.
 - `session:window.pane` first tries the whole `window.pane` part as a window name, so names like `v1.2` still work. You can also use `-s`, `-w` and `-p`.
-- Captures use `tmux capture-pane -J`, so a long line that wrapped on screen counts as one line. Trailing blank lines are removed before the line count is applied.
+- Captures use `tmux capture-pane -J`, so a long line that wrapped on screen counts as one line. Trailing blank lines are removed before the line count is applied. If joining wrapped lines leaves fewer lines than requested, the whole scrollback is read and the last N lines are kept.
 
 ## `tmux_read` tool
 
@@ -81,14 +82,23 @@ A tool result shown inline is capped at about 4000 lines or 200 KB in total. If 
 
 ## Read-only guarantee
 
-All tmux calls go through one runner. It allows only `list-sessions`, `list-windows`, `list-panes`, `capture-pane -p` and `display-message -p`. Before tmux is started, the runner refuses:
+All tmux calls go through one guard, which accepts exactly three calls and the flags listed:
 
-- any other subcommand, such as `send-keys`, `kill-*`, `new-*`, `rename-*` or `set-*`
-- command chaining with `;`
-- `capture-pane` without `-p`, or with `-b`, because both write a paste buffer
-- `display-message` without `-p`
+| Call              | Allowed flags                 | Used for                     |
+|-------------------|-------------------------------|------------------------------|
+| `list-panes`      | `-a`, `-F <format>`           | finding sessions, windows and panes |
+| `capture-pane`    | `-p` (required), `-J`, `-t`, `-S` | reading pane contents     |
+| `display-message` | `-p` (required), `-t`, one format | finding pi's own session  |
 
-The command and the tool have no parameter that could send input to tmux.
+Everything else is refused before tmux is started, including:
+
+- other subcommands, such as `send-keys`, `kill-*`, `new-*`, `rename-*` or `set-*`
+- other flags, such as `capture-pane -b` (writes a paste buffer) or `display-message -I` (writes to a pane)
+- `capture-pane` or `display-message` without `-p`, because both write without it
+- any argument that ends in `;`, which tmux treats as a command separator
+- any argument that contains `#(`, which makes a tmux format run a shell command
+
+Your target text never reaches tmux. Targets are resolved against the pane list, and only pane ids such as `%3` are passed to `-t`. The command and the tool have no parameter that could send input to tmux.
 
 ## Development
 
