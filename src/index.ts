@@ -8,11 +8,12 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ArgsError, parseArgs, USAGE } from "./args.ts";
 import { captureTargets, formatForModel, summarize, totalLines, totalPanes, type TargetCapture } from "./capture.ts";
+import { completeArgs } from "./complete.ts";
 import { formatInventory } from "./list.ts";
 import { registerRenderer } from "./render.ts";
 import { registerTool } from "./tool.ts";
 import { TargetError } from "./targets.ts";
-import { createTmuxRunner, guardRunner, listAllPanes, TmuxWriteRefusedError, type TmuxRunner } from "./tmux.ts";
+import { createTmuxRunner, guardRunner, listAllPanes, TmuxWriteRefusedError, type PaneInfo, type TmuxRunner } from "./tmux.ts";
 
 export const CUSTOM_TYPE = "tmux-reader";
 export const COMMAND = "tmux-reader";
@@ -68,6 +69,16 @@ export function createTmuxReader(deps: TmuxReaderDeps = {}) {
 		/** Snapshots waiting for the next user prompt. */
 		let pending: TargetCapture[] = [];
 
+		/** Short-lived pane inventory cache so completion does not spawn tmux on every keystroke. */
+		let inventoryCache: { at: number; panes: Promise<PaneInfo[]> } | undefined;
+		const cachedPanes = () => {
+			const now = Date.now();
+			if (!inventoryCache || now - inventoryCache.at > 2000) {
+				inventoryCache = { at: now, panes: listAllPanes(run).catch(() => []) };
+			}
+			return inventoryCache.panes;
+		};
+
 		registerRenderer(pi, CUSTOM_TYPE);
 		registerTool(pi, run, env);
 
@@ -103,6 +114,13 @@ export function createTmuxReader(deps: TmuxReaderDeps = {}) {
 
 		pi.registerCommand(COMMAND, {
 			description: "Read tmux sessions/windows/panes (read-only) and attach them to your next prompt",
+			getArgumentCompletions: async (prefix) => {
+				try {
+					return completeArgs(prefix, await cachedPanes());
+				} catch {
+					return null;
+				}
+			},
 			handler: async (args, ctx) => {
 				try {
 					const cmd = parseArgs(args);
