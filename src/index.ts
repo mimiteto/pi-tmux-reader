@@ -10,6 +10,7 @@ import { ArgsError, parseArgs, USAGE } from "./args.ts";
 import { captureTargets, formatForModel, summarize, totalLines, totalPanes, type TargetCapture } from "./capture.ts";
 import { formatInventory } from "./list.ts";
 import { registerRenderer } from "./render.ts";
+import { registerTool } from "./tool.ts";
 import { TargetError } from "./targets.ts";
 import { createTmuxRunner, guardRunner, listAllPanes, TmuxWriteRefusedError, type TmuxRunner } from "./tmux.ts";
 
@@ -68,6 +69,7 @@ export function createTmuxReader(deps: TmuxReaderDeps = {}) {
 		let pending: TargetCapture[] = [];
 
 		registerRenderer(pi, CUSTOM_TYPE);
+		registerTool(pi, run, env);
 
 		const refreshWidget = (ctx: ExtensionContext) => {
 			if (!ctx.hasUI) return;
