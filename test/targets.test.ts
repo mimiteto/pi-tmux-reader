@@ -54,6 +54,9 @@ test("pane by index, by %id and window name containing a dot", () => {
 test("explicit selector fields", () => {
 	assert.deepEqual(ids(resolveTarget({ session: "dev", window: "server", pane: "0", raw: "" }, panes)), ["%2"]);
 	assert.deepEqual(ids(resolveTarget({ window: "@5", raw: "" }, panes)), ["%6"]);
+	assert.deepEqual(ids(resolveTarget({ session: "dev", pane: "%3", raw: "" }, panes)), ["%3"]);
+	assert.throws(() => resolveTarget({ session: "ops", pane: "%3", raw: "-s ops -p %3" }, panes), /give a window/);
+	assert.throws(() => resolveTarget({ session: "dev", pane: "1", raw: "-s dev -p 1" }, panes), /give a window/);
 });
 
 test("current session is used when the session is omitted", () => {
@@ -66,6 +69,7 @@ test("helpful errors", () => {
 	assert.throws(() => resolveTarget(parseTarget("nope"), panes), /session "nope" not found \(available: dev, ops\)/);
 	assert.throws(() => resolveTarget(parseTarget("dev:nope"), panes), /windows: 0:editor, 1:server, 2:v1.2, 3:7/);
 	assert.throws(() => resolveTarget(parseTarget("dev:1.9"), panes), /pane "9" not found/);
+	assert.throws(() => resolveTarget(parseTarget("dev:nope.1"), panes), /window "nope.1" not found/);
 	assert.throws(() => resolveTarget(parseTarget("ops:logs"), panes), /ambiguous/);
 	assert.throws(() => resolveTarget(parseTarget("%99"), panes), /not found/);
 	assert.throws(() => resolveTarget(parseTarget("dev"), []), /no tmux server/);

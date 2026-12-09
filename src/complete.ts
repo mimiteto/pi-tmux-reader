@@ -4,7 +4,7 @@
  * Pi replaces the whole argument text with the chosen item's value, so each
  * value carries the already-typed tokens before the one being completed.
  */
-import { DEFAULT_LINES } from "./args.ts";
+import { DEFAULT_LINES, SUBCOMMANDS } from "./args.ts";
 import type { PaneInfo } from "./tmux.ts";
 
 export interface CompletionItem {
@@ -12,13 +12,6 @@ export interface CompletionItem {
 	label: string;
 	description?: string;
 }
-
-const SUBCOMMANDS: Array<[string, string]> = [
-	["list", "list sessions, windows and panes"],
-	["status", "show what is attached to the next prompt"],
-	["clear", "drop pending snapshots"],
-	["help", "usage"],
-];
 
 function quoteIfNeeded(token: string): string {
 	return /[\s"'\\]/.test(token) ? `"${token.replace(/(["\\])/g, "\\$1")}"` : token;
@@ -42,7 +35,7 @@ export function completeArgs(argText: string, panes: PaneInfo[]): CompletionItem
 
 	if (token.startsWith("-")) {
 		for (const [flag, desc] of [
-			["--lines", "lines per pane (default 1000, or 'all')"],
+			["--lines", `lines per pane (default ${DEFAULT_LINES}, or 'all')`],
 			["--session", "session name"],
 			["--window", "window index or name"],
 			["--pane", "pane index or %id"],
@@ -51,7 +44,7 @@ export function completeArgs(argText: string, panes: PaneInfo[]): CompletionItem
 		return items.length ? items : null;
 	}
 
-	if (head.trim() === "") for (const [name, desc] of SUBCOMMANDS) add(name, name, desc);
+	if (head.trim() === "") for (const [name, desc] of Object.entries(SUBCOMMANDS)) add(name, name, desc);
 
 	const colon = token.indexOf(":");
 	if (colon === -1) {

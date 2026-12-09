@@ -4,9 +4,10 @@ import { assertReadOnly, guardRunner, parsePaneList, PANE_FORMAT, TmuxWriteRefus
 
 test("assertReadOnly allows inspection commands", () => {
 	assertReadOnly(["list-panes", "-a", "-F", PANE_FORMAT]);
-	assertReadOnly(["list-sessions"]);
 	assertReadOnly(["capture-pane", "-p", "-J", "-t", "%1", "-S", "-1000"]);
+	assertReadOnly(["capture-pane", "-p", "-J", "-t", "%1", "-S", "-"]);
 	assertReadOnly(["display-message", "-p", "#{session_name}"]);
+	assertReadOnly(["display-message", "-p", "-t", "%3", "#{session_name}"]);
 });
 
 test("assertReadOnly refuses anything that writes", () => {
@@ -19,9 +20,18 @@ test("assertReadOnly refuses anything that writes", () => {
 		["paste-buffer"],
 		["capture-pane", "-t", "%1"],
 		["capture-pane", "-p", "-b", "buf", "-t", "%1"],
+		["capture-pane", "-p", "-t"],
+		["capture-pane", "-p", "-t", "%1", "extra"],
 		["display-message", "hello"],
+		["display-message", "-p", "-I", "x"],
+		["display-message", "-p", "#(touch /tmp/pwned)"],
+		["display-message", "-p", "a", "b"],
+		["list-panes", "-a", "-F", "#(rm -rf ~)"],
+		["list-panes", "-a", "-F", "x;", "kill-server"],
 		["list-panes", ";", "send-keys", "x"],
 		["list-panes", "\\;", "kill-server"],
+		["list-sessions"],
+		["toString"],
 		[],
 	]) {
 		assert.throws(() => assertReadOnly(args), TmuxWriteRefusedError, args.join(" "));
@@ -39,7 +49,7 @@ test("guardRunner blocks before the inner runner is called", async () => {
 });
 
 test("parsePaneList parses formatted rows", () => {
-	const row = ["dev", "$1", "2", "my win", "@3", "1", "0", "%5", "1", "vim", "title", "40", "120", "321"].join("\x1f");
+	const row = ["dev", "$1", "2", "my win", "@3", "1", "0", "%5", "1", "vim", "40", "120", "321"].join("\x1f");
 	const [p] = parsePaneList(`${row}\n\n`);
 	assert.deepEqual(p, {
 		sessionName: "dev",
@@ -52,7 +62,6 @@ test("parsePaneList parses formatted rows", () => {
 		paneId: "%5",
 		paneActive: true,
 		command: "vim",
-		title: "title",
 		height: 40,
 		width: 120,
 		historySize: 321,

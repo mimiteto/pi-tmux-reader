@@ -1,82 +1,55 @@
 /**
- * pi-tmux-reader — read-only tmux access for pi.
+ * pi-tmux-reader: read-only tmux access for pi.
  *
- * `/tmux-reader <target>...` captures tmux panes and holds the snapshot until
- * the next prompt you send; only then is it attached for the model. Nothing
+ * `/tmux-reader <target>...` captures tmux panes and holds the capture until
+ * you send your next prompt; only then is it attached for the model. Nothing
  * is sent to the model when the command runs. tmux is never written to.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ArgsError, parseArgs, USAGE } from "./args.ts";
-import { captureTargets, formatForModel, summarize, totalLines, totalPanes, type TargetCapture } from "./capture.ts";
+import { captureTargets, formatForModel, summarize, type TargetCapture } from "./capture.ts";
 import { completeArgs } from "./complete.ts";
 import { formatInventory } from "./list.ts";
-import { registerRenderer } from "./render.ts";
+import { registerRenderer, toDetails } from "./render.ts";
 import { registerTool } from "./tool.ts";
-import { TargetError } from "./targets.ts";
-import { createTmuxRunner, guardRunner, listAllPanes, TmuxWriteRefusedError, type PaneInfo, type TmuxRunner } from "./tmux.ts";
+import { createTmuxRunner, guardRunner, listAllPanes, type PaneInfo, type TmuxRunner } from "./tmux.ts";
 
 export const CUSTOM_TYPE = "tmux-reader";
 export const COMMAND = "tmux-reader";
 
-export interface TmuxReaderDetails {
-	captures: Array<{
-		request: string;
-		label: string;
-		scope: TargetCapture["scope"];
-		lines: TargetCapture["lines"];
-		capturedAt: string;
-		panes: Array<{ paneId: string; label: string; command: string; lineCount: number }>;
-	}>;
-	totalPanes: number;
-	totalLines: number;
-}
+const INTRO = "The user attached read-only captures of tmux panes to this prompt (via /tmux-reader).";
+
+/** How long completion reuses one pane listing. */
+const COMPLETION_CACHE_MS = 2000;
 
 export interface TmuxReaderDeps {
+	/** tmux runner; wrapped in the read-only guard. Defaults to the tmux binary. */
 	run?: TmuxRunner;
 	env?: NodeJS.ProcessEnv;
-}
-
-export function toDetails(captures: TargetCapture[]): TmuxReaderDetails {
-	return {
-		captures: captures.map((c) => ({
-			request: c.request,
-			label: c.label,
-			scope: c.scope,
-			lines: c.lines,
-			capturedAt: c.capturedAt,
-			panes: c.panes.map((p) => ({
-				paneId: p.pane.paneId,
-				label: `${p.pane.sessionName}:${p.pane.windowIndex}.${p.pane.paneIndex}`,
-				command: p.pane.command,
-				lineCount: p.lineCount,
-			})),
-		})),
-		totalPanes: totalPanes(captures),
-		totalLines: totalLines(captures),
-	};
-}
-
-function errorMessage(error: unknown): string {
-	if (error instanceof ArgsError) return `${error.message}\n\n${USAGE}`;
-	if (error instanceof TargetError || error instanceof TmuxWriteRefusedError) return error.message;
-	return error instanceof Error ? error.message : String(error);
 }
 
 export function createTmuxReader(deps: TmuxReaderDeps = {}) {
 	return function tmuxReader(pi: ExtensionAPI): void {
 		const env = deps.env ?? process.env;
-		const run = guardRunner(deps.run ?? createTmuxRunner());
-		/** Snapshots waiting for the next user prompt. */
-		let pending: TargetCapture[] = [];
+		const run = deps.run ? guardRunner(deps.run) : createTmuxRunner();
+		const excludePaneIds = env.TMUX_PANE ? [env.TMUX_PANE] : [];
 
-		/** Short-lived pane inventory cache so completion does not spawn tmux on every keystroke. */
-		let inventoryCache: { at: number; panes: Promise<PaneInfo[]> } | undefined;
-		const cachedPanes = () => {
+		/** Captures waiting for the next user prompt. */
+		let pending: TargetCapture[] = [];
+		/**
+		 * Set when a prompt was queued while the agent was busy. That prompt
+		 * does not start a new run, so the captures are attached at the turn
+		 * boundary right before it is delivered.
+		 */
+		let queuedPrompt: "steer" | "followUp" | undefined;
+
+		let completionCache: { at: number; panes: Promise<PaneInfo[]> } | undefined;
+		const panesForCompletion = () => {
 			const now = Date.now();
-			if (!inventoryCache || now - inventoryCache.at > 2000) {
-				inventoryCache = { at: now, panes: listAllPanes(run).catch(() => []) };
+			if (!completionCache || now - completionCache.at > COMPLETION_CACHE_MS) {
+				completionCache = { at: now, panes: listAllPanes(run).catch(() => []) };
 			}
-			return inventoryCache.panes;
+			return completionCache.panes;
 		};
 
 		registerRenderer(pi, CUSTOM_TYPE);
@@ -84,115 +57,117 @@ export function createTmuxReader(deps: TmuxReaderDeps = {}) {
 
 		const refreshWidget = (ctx: ExtensionContext) => {
 			if (!ctx.hasUI) return;
-			if (pending.length === 0) {
-				ctx.ui.setWidget(CUSTOM_TYPE, undefined);
-				return;
-			}
-			ctx.ui.setWidget(CUSTOM_TYPE, [
-				`📎 tmux-reader: ${pending.map(summarize).join(", ")} → attached to your next prompt (/tmux-reader clear to drop)`,
-			]);
+			ctx.ui.setWidget(
+				CUSTOM_TYPE,
+				pending.length
+					? [`📎 tmux-reader: ${pending.map(summarize).join(", ")} → attached to your next prompt (/tmux-reader clear to drop)`]
+					: undefined,
+			);
 		};
 
-		/** Take the pending snapshots as a custom message, or undefined when there are none. */
-		const takePending = () => {
+		const notify = (ctx: ExtensionContext, message: string, level: "info" | "warning" | "error" = "info") => {
+			if (ctx.hasUI) ctx.ui.notify(message, level);
+		};
+
+		/** Take the pending captures as a custom message, or undefined when there are none. */
+		const takePending = (ctx: ExtensionContext) => {
+			queuedPrompt = undefined;
 			if (pending.length === 0) return undefined;
 			const captures = pending;
 			pending = [];
+			refreshWidget(ctx);
 			return {
 				customType: CUSTOM_TYPE,
-				content: formatForModel(captures),
+				content: formatForModel(INTRO, captures),
 				display: true,
 				details: toDetails(captures),
 			};
 		};
 
-		const notify = (ctx: ExtensionContext, message: string, level: "info" | "warning" | "error" = "info") => {
-			if (ctx.hasUI) ctx.ui.notify(message, level);
-			else if (level === "error") console.error(message);
-			else console.log(message);
+		const runCommand = async (args: string, ctx: ExtensionContext) => {
+			const cmd = parseArgs(args);
+			switch (cmd.kind) {
+				case "help":
+					notify(ctx, USAGE);
+					return;
+				case "list":
+					notify(ctx, formatInventory(await listAllPanes(run, ctx.signal)));
+					return;
+				case "status":
+					notify(ctx, pending.length ? `Pending for next prompt: ${pending.map(summarize).join(", ")}` : "Nothing pending.");
+					return;
+				case "clear":
+					pending = [];
+					queuedPrompt = undefined;
+					refreshWidget(ctx);
+					notify(ctx, "Cleared pending tmux captures.");
+					return;
+				case "capture": {
+					const captures = await captureTargets(run, cmd.selectors, cmd.lines, {
+						env,
+						signal: ctx.signal,
+						excludePaneIds,
+					});
+					const nonEmpty = captures.filter((c) => c.panes.length > 0);
+					const empty = captures.filter((c) => c.panes.length === 0).map((c) => c.request);
+					if (empty.length) {
+						notify(ctx, `Nothing new to capture for ${empty.join(", ")} (pi's own pane or already captured).`, "warning");
+					}
+					if (nonEmpty.length === 0) return;
+					pending.push(...nonEmpty);
+					refreshWidget(ctx);
+					notify(ctx, `Captured ${nonEmpty.map(summarize).join(", ")}. It will be attached to your next prompt.`);
+					return;
+				}
+				default: {
+					const unreachable: never = cmd;
+					throw new Error(`unhandled command ${JSON.stringify(unreachable)}`);
+				}
+			}
 		};
 
 		pi.registerCommand(COMMAND, {
 			description: "Read tmux sessions/windows/panes (read-only) and attach them to your next prompt",
-			getArgumentCompletions: async (prefix) => {
-				try {
-					return completeArgs(prefix, await cachedPanes());
-				} catch {
-					return null;
-				}
-			},
+			getArgumentCompletions: async (prefix) => completeArgs(prefix, await panesForCompletion()),
 			handler: async (args, ctx) => {
 				try {
-					const cmd = parseArgs(args);
-					switch (cmd.kind) {
-						case "help":
-							notify(ctx, USAGE);
-							return;
-						case "list":
-							notify(ctx, formatInventory(await listAllPanes(run, ctx.signal)));
-							return;
-						case "status":
-							notify(
-								ctx,
-								pending.length
-									? `Pending for next prompt: ${pending.map(summarize).join(", ")}`
-									: "Nothing pending.",
-							);
-							return;
-						case "clear":
-							pending = [];
-							refreshWidget(ctx);
-							notify(ctx, "Cleared pending tmux snapshots.");
-							return;
-						case "capture": {
-							const captures = await captureTargets(run, cmd.selectors, cmd.lines, {
-								env,
-								signal: ctx.signal,
-								excludePaneIds: env.TMUX_PANE ? [env.TMUX_PANE] : [],
-							});
-							pending.push(...captures);
-							refreshWidget(ctx);
-							notify(
-								ctx,
-								`Captured ${captures.map(summarize).join(", ")}. It will be attached to your next prompt.`,
-							);
-							return;
-						}
-						default: {
-							const unreachable: never = cmd;
-							throw new Error(`unhandled command ${JSON.stringify(unreachable)}`);
-						}
-					}
+					await runCommand(args, ctx);
 				} catch (error) {
-					notify(ctx, `tmux-reader: ${errorMessage(error)}`, "error");
+					const message = error instanceof Error ? error.message : String(error);
+					notify(ctx, `tmux-reader: ${message}${error instanceof ArgsError ? `\n\n${USAGE}` : ""}`, "error");
 				}
 			},
 		});
 
-		// Idle prompt: attach the snapshots to the run the prompt starts.
+		// A prompt sent while idle starts a run: attach the captures to it.
 		pi.on("before_agent_start", async (event, ctx) => {
 			if (event.messageType !== "user") return undefined;
-			const message = takePending();
-			if (!message) return undefined;
-			refreshWidget(ctx);
-			return { message };
+			const message = takePending(ctx);
+			return message ? { message } : undefined;
 		});
 
-		// A prompt typed while the agent is busy is queued (steer/follow-up) and
-		// does not start a new run, so queue the snapshots alongside it.
-		pi.on("input", async (event, ctx) => {
-			if (event.source === "extension" || !event.streamingBehavior) return { action: "continue" };
-			const message = takePending();
-			if (message) {
-				pi.sendMessage(message, { deliverAs: event.streamingBehavior });
-				refreshWidget(ctx);
+		// A prompt sent while the agent is busy is queued instead.
+		pi.on("input", async (event) => {
+			if (event.source !== "extension" && event.streamingBehavior && pending.length > 0) {
+				queuedPrompt = queuedPrompt === "steer" ? "steer" : event.streamingBehavior;
 			}
 			return { action: "continue" };
 		});
 
+		// Steering prompts are delivered after the current turn; follow-ups only
+		// after a turn without tool calls. Append the captures at that boundary so
+		// they land in the context right before the queued prompt.
+		pi.on("turn_end", async (event, ctx) => {
+			if (!queuedPrompt || event.outcome !== "completed") return undefined;
+			if (queuedPrompt === "followUp" && event.toolResults.length > 0) return undefined;
+			const message = takePending(ctx);
+			return message ? { entries: [...event.entries, { type: "custom_message", ...message }] } : undefined;
+		});
+
 		pi.on("session_shutdown", async (_event, ctx) => {
 			pending = [];
-			if (ctx.hasUI) ctx.ui.setWidget(CUSTOM_TYPE, undefined);
+			queuedPrompt = undefined;
+			refreshWidget(ctx);
 		});
 	};
 }

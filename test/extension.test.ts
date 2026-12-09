@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createTmuxReader, CUSTOM_TYPE, COMMAND } from "../src/index.ts";
 import type { PaneInfo } from "../src/tmux.ts";
-import { inventory } from "./fixtures.ts";
+import { fakeTmux, inventory } from "./fixtures.ts";
 
 type Handler = (event: any, ctx: any) => Promise<any>;
 
@@ -13,7 +13,6 @@ function harness(panes: PaneInfo[] = inventory(), env: NodeJS.ProcessEnv = {}) {
 	const sent: Array<{ message: any; options: any }> = [];
 	const notes: Array<{ msg: string; level?: string }> = [];
 	const widgets: Array<string[] | undefined> = [];
-	const tmuxCalls: string[][] = [];
 	const pi: any = {
 		on: (name: string, h: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), h]),
 		registerCommand: (name: string, c: any) => commands.set(name, c),
@@ -29,16 +28,7 @@ function harness(panes: PaneInfo[] = inventory(), env: NodeJS.ProcessEnv = {}) {
 			setWidget: (_k: string, content: string[] | undefined) => widgets.push(content),
 		},
 	};
-	const run = async (args: string[]) => {
-		tmuxCalls.push(args);
-		if (args[0] === "list-panes")
-			return panes
-				.map((p) => [p.sessionName, p.sessionId, p.windowIndex, p.windowName, p.windowId, 0, p.paneIndex, p.paneId, 0, p.command, p.title, p.height, p.width, p.historySize].join("\x1f"))
-				.join("\n");
-		if (args[0] === "capture-pane") return `content of ${args[args.indexOf("-t") + 1]}\n`;
-		if (args[0] === "display-message") return "dev\n";
-		throw new Error("unexpected");
-	};
+	const { run, calls: tmuxCalls } = fakeTmux(panes, (id) => `content of ${id}\n`);
 	createTmuxReader({ run, env })(pi);
 	const emit = async (name: string, event: any) => {
 		let result;
@@ -84,21 +74,65 @@ test("custom-message runs do not consume the snapshot", async () => {
 	assert.ok(await h.emit("before_agent_start", { messageType: "user", prompt: "x" }));
 });
 
-test("prompt typed while streaming queues the snapshot with the same delivery", async () => {
+const turnEnd = (toolResults: unknown[] = [], outcome = "completed") => ({ type: "turn_end", outcome, toolResults, entries: [], continue: false });
+
+test("prompt steered while busy gets the captures at the next turn boundary", async () => {
 	const h = harness();
 	await h.command("dev:0");
-	assert.deepEqual(await h.emit("input", { text: "hi", source: "interactive", streamingBehavior: "followUp" }), { action: "continue" });
-	assert.equal(h.sent.length, 1);
-	assert.equal(h.sent[0]!.options.deliverAs, "followUp");
-	assert.equal(await h.emit("before_agent_start", { messageType: "user", prompt: "x" }), undefined);
+	assert.deepEqual(await h.emit("input", { text: "hi", source: "interactive", streamingBehavior: "steer" }), { action: "continue" });
+	assert.equal(h.sent.length, 0, "nothing sent directly");
+	const r = await h.emit("turn_end", turnEnd([{}]));
+	assert.equal(r.entries.length, 1);
+	assert.equal(r.entries[0].type, "custom_message");
+	assert.equal(r.entries[0].customType, CUSTOM_TYPE);
+	assert.match(r.entries[0].content, /content of %1/);
+	assert.equal(r.continue, undefined, "the queued prompt drives the next request");
+	assert.equal(await h.emit("before_agent_start", { messageType: "user", prompt: "x" }), undefined, "consumed once");
 });
 
-test("idle input and extension input do not consume", async () => {
+test("follow-up prompt waits for a turn without tool calls", async () => {
 	const h = harness();
 	await h.command("dev:0");
-	await h.emit("input", { text: "hi", source: "interactive" });
+	await h.emit("input", { text: "hi", source: "interactive", streamingBehavior: "followUp" });
+	assert.equal(await h.emit("turn_end", turnEnd([{}])), undefined);
+	assert.equal(await h.emit("turn_end", turnEnd([], "aborted")), undefined);
+	assert.equal((await h.emit("turn_end", turnEnd())).entries.length, 1);
+});
+
+test("turn boundaries without a queued prompt do not consume", async () => {
+	const h = harness();
+	await h.command("dev:0");
+	assert.equal(await h.emit("turn_end", turnEnd()), undefined);
 	await h.emit("input", { text: "hi", source: "extension", streamingBehavior: "steer" });
-	assert.equal(h.sent.length, 0);
+	assert.equal(await h.emit("turn_end", turnEnd()), undefined);
+	await h.emit("input", { text: "hi", source: "interactive" });
+	assert.equal(await h.emit("turn_end", turnEnd()), undefined);
+	assert.ok(await h.emit("before_agent_start", { messageType: "user", prompt: "x" }));
+});
+
+test("a capture taken after a prompt was queued waits for the prompt after that", async () => {
+	const h = harness();
+	await h.emit("input", { text: "queued first", source: "interactive", streamingBehavior: "steer" });
+	await h.command("dev:0");
+	assert.equal(await h.emit("turn_end", turnEnd()), undefined);
+	assert.ok(await h.emit("before_agent_start", { messageType: "user", prompt: "next" }));
+});
+
+test("captures with nothing new are not queued", async () => {
+	const h = harness(inventory(), { TMUX: "x", TMUX_PANE: "%1" });
+	await h.command("dev:0");
+	assert.equal(h.notes.at(-1)!.level, "warning");
+	assert.equal(await h.emit("before_agent_start", { messageType: "user", prompt: "x" }), undefined);
+	await h.command("dev:1 dev:1.0");
+	assert.match(h.notes.at(-2)!.msg, /Nothing new to capture for dev:1.0/);
+	const r = await h.emit("before_agent_start", { messageType: "user", prompt: "x" });
+	assert.equal(r.message.details.captures.length, 1);
+});
+
+test("subcommand lookup ignores Object prototype names", async () => {
+	const h = harness();
+	await h.command("toString");
+	assert.match(h.notes.at(-1)!.msg, /session "toString" not found/);
 });
 
 test("errors are reported and nothing is queued", async () => {

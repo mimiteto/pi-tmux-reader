@@ -16,6 +16,8 @@ test("subcommands", () => {
 	assert.deepEqual(parseArgs("list"), { kind: "list" });
 	assert.deepEqual(parseArgs(" status "), { kind: "status" });
 	assert.deepEqual(parseArgs("clear"), { kind: "clear" });
+	assert.deepEqual(parseArgs("-h"), { kind: "help" });
+	assert.deepEqual(parseArgs("dev --help"), { kind: "help" });
 });
 
 test("a session literally named like a subcommand is reachable with ':'", () => {
@@ -59,6 +61,7 @@ test("explicit selector flags", () => {
 test("errors", () => {
 	assert.throws(() => parseArgs("--write dev"), /unknown option/);
 	assert.throws(() => parseArgs("-n 10"), /no tmux target/);
+	assert.throws(() => parseArgs("-"), /unknown option "-"/);
 });
 
 test("-- ends options", () => {

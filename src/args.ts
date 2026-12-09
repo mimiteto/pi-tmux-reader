@@ -11,11 +11,25 @@ export const DEFAULT_LINES = 1000;
 
 export type LineCount = number | "all";
 
+/** Single-word subcommands and what they do. */
+export const SUBCOMMANDS = {
+	list: "list sessions, windows and panes",
+	status: "show what is attached to the next prompt",
+	clear: "drop pending captures",
+	help: "show usage",
+} as const;
+
+export type Subcommand = keyof typeof SUBCOMMANDS;
+
+const ALIASES: ReadonlyMap<string, Subcommand> = new Map([["ls", "list"]]);
+
+function asSubcommand(token: string): Subcommand | undefined {
+	if (Object.hasOwn(SUBCOMMANDS, token)) return token as Subcommand;
+	return ALIASES.get(token);
+}
+
 export type ParsedCommand =
-	| { kind: "help" }
-	| { kind: "list" }
-	| { kind: "status" }
-	| { kind: "clear" }
+	| { kind: Subcommand }
 	| { kind: "capture"; selectors: Selector[]; lines: LineCount };
 
 export class ArgsError extends Error {
@@ -72,22 +86,11 @@ export function parseLineCount(value: string | undefined): LineCount {
 	return Number(value);
 }
 
-const SUBCOMMANDS: Record<string, ParsedCommand["kind"]> = {
-	help: "help",
-	"--help": "help",
-	"-h": "help",
-	list: "list",
-	ls: "list",
-	status: "status",
-	clear: "clear",
-};
-
 export function parseArgs(input: string): ParsedCommand {
 	const tokens = tokenize(input);
 	if (tokens.length === 0) return { kind: "help" };
-	if (tokens.length === 1 && SUBCOMMANDS[tokens[0]!]) {
-		return { kind: SUBCOMMANDS[tokens[0]!]! } as ParsedCommand;
-	}
+	const subcommand = tokens.length === 1 ? asSubcommand(tokens[0]!) : undefined;
+	if (subcommand) return { kind: subcommand };
 
 	let lines: LineCount = DEFAULT_LINES;
 	const selectors: Selector[] = [];
@@ -103,7 +106,7 @@ export function parseArgs(input: string): ParsedCommand {
 
 	for (let i = 0; i < tokens.length; i++) {
 		const tok = tokens[i]!;
-		if (positionalOnly || !tok.startsWith("-") || tok === "-") {
+		if (positionalOnly || !tok.startsWith("-")) {
 			selectors.push(parseTarget(tok));
 			continue;
 		}

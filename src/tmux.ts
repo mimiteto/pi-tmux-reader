@@ -1,26 +1,17 @@
 /**
  * Read-only tmux access.
  *
- * Every tmux invocation goes through {@link assertReadOnly}, which only lets
- * through a small allowlist of subcommands that inspect state. Anything that
- * could send keys, create/kill/rename objects or touch paste buffers is
- * rejected before a process is spawned.
+ * Every tmux invocation goes through {@link assertReadOnly}, which accepts only
+ * three inspection calls with an exact set of flags. Anything else (sending
+ * keys, creating/killing/renaming objects, paste buffers, format shell
+ * commands, command chaining) is rejected before a process is spawned.
  */
 import { execFile } from "node:child_process";
 
 /** Runs `tmux <args>` and resolves with stdout. */
 export type TmuxRunner = (args: string[], signal?: AbortSignal) => Promise<string>;
 
-/** Subcommands this extension is allowed to run. All of them only read state. */
-export const READ_ONLY_SUBCOMMANDS: ReadonlySet<string> = new Set([
-	"list-sessions",
-	"list-windows",
-	"list-panes",
-	"capture-pane",
-	"display-message",
-]);
-
-/** Thrown when a non-read-only tmux invocation is attempted. */
+/** Thrown when a tmux invocation that is not provably read-only is attempted. */
 export class TmuxWriteRefusedError extends Error {
 	constructor(reason: string) {
 		super(`tmux-reader is read-only: ${reason}`);
@@ -28,62 +19,86 @@ export class TmuxWriteRefusedError extends Error {
 	}
 }
 
+interface Grammar {
+	/** Flags without a value. */
+	flags: ReadonlySet<string>;
+	/** Flags followed by one value. */
+	valueFlags: ReadonlySet<string>;
+	/** Number of positional arguments allowed after the flags. */
+	positionals: number;
+	/** Flags that must be present. */
+	required: readonly string[];
+}
+
 /**
- * Validate that an argument vector is a read-only tmux call.
+ * The only tmux invocations this extension may make, described flag by flag.
+ * `-p` is required where its absence would make tmux write (a paste buffer for
+ * capture-pane, a status-line message for display-message).
+ */
+const GRAMMARS: ReadonlyMap<string, Grammar> = new Map([
+	["list-panes", { flags: new Set(["-a"]), valueFlags: new Set(["-F"]), positionals: 0, required: [] }],
+	["capture-pane", { flags: new Set(["-p", "-J"]), valueFlags: new Set(["-t", "-S"]), positionals: 0, required: ["-p"] }],
+	["display-message", { flags: new Set(["-p"]), valueFlags: new Set(["-t"]), positionals: 1, required: ["-p"] }],
+]);
+
+/**
+ * Validate that an argument vector is one of the read-only calls in {@link GRAMMARS}.
  *
- * - The subcommand must be in {@link READ_ONLY_SUBCOMMANDS}.
- * - `capture-pane` must print to stdout (`-p`); without it tmux writes a paste buffer.
- * - `display-message` must print to stdout (`-p`); without it tmux shows a message on a client.
- * - Command chaining (`;`) is refused so a second command cannot be smuggled in.
+ * Also refused, in any argument:
+ * - a trailing `;`, which tmux treats as a command separator;
+ * - `#(`, which makes tmux formats run a shell command.
  */
 export function assertReadOnly(args: readonly string[]): void {
 	const [sub, ...rest] = args;
-	if (!sub || !READ_ONLY_SUBCOMMANDS.has(sub)) {
-		throw new TmuxWriteRefusedError(`subcommand "${sub ?? ""}" is not allowed`);
+	const grammar = sub === undefined ? undefined : GRAMMARS.get(sub);
+	if (!grammar) throw new TmuxWriteRefusedError(`subcommand "${sub ?? ""}" is not allowed`);
+	for (const arg of rest) {
+		if (arg.endsWith(";")) throw new TmuxWriteRefusedError("command chaining is not allowed");
+		if (arg.includes("#(")) throw new TmuxWriteRefusedError("shell commands in formats are not allowed");
 	}
-	if (rest.some((a) => a === ";" || a === "\\;")) {
-		throw new TmuxWriteRefusedError("command chaining is not allowed");
+	const seen = new Set<string>();
+	let i = 0;
+	for (; i < rest.length && rest[i]!.startsWith("-"); i++) {
+		const flag = rest[i]!;
+		if (grammar.valueFlags.has(flag)) {
+			if (i + 1 >= rest.length) throw new TmuxWriteRefusedError(`${sub} ${flag} needs a value`);
+			i++;
+		} else if (!grammar.flags.has(flag)) {
+			throw new TmuxWriteRefusedError(`${sub} ${flag} is not allowed`);
+		}
+		seen.add(flag);
 	}
-	if ((sub === "capture-pane" || sub === "display-message") && !rest.includes("-p")) {
-		throw new TmuxWriteRefusedError(`${sub} must be called with -p`);
-	}
-	if (sub === "capture-pane" && rest.includes("-b")) {
-		throw new TmuxWriteRefusedError("capture-pane must not target a paste buffer");
+	if (rest.length - i > grammar.positionals) throw new TmuxWriteRefusedError(`too many arguments for ${sub}`);
+	for (const flag of grammar.required) {
+		if (!seen.has(flag)) throw new TmuxWriteRefusedError(`${sub} must be called with ${flag}`);
 	}
 }
 
-export interface RunnerOptions {
-	/** tmux binary, defaults to "tmux". */
-	binary?: string;
-	/** Max stdout size in bytes. */
-	maxBuffer?: number;
-}
-
-/** Create the default runner that shells out to the tmux binary (no shell involved). */
-export function createTmuxRunner(options: RunnerOptions = {}): TmuxRunner {
-	const binary = options.binary ?? "tmux";
-	const maxBuffer = options.maxBuffer ?? 256 * 1024 * 1024;
-	return async (args, signal) => {
-		assertReadOnly(args);
-		return await new Promise<string>((resolve, reject) => {
-			execFile(binary, args, { maxBuffer, signal, encoding: "utf8" }, (error, stdout, stderr) => {
-				if (error) {
-					const detail = (stderr || error.message).trim();
-					reject(new Error(`tmux ${args[0]} failed: ${detail}`));
-					return;
-				}
-				resolve(stdout);
-			});
-		});
-	};
-}
-
-/** Wrap any runner so the read-only check is enforced even for injected runners. */
+/** Wrap a runner so every call is checked by {@link assertReadOnly} before it runs. */
 export function guardRunner(runner: TmuxRunner): TmuxRunner {
 	return async (args, signal) => {
 		assertReadOnly(args);
 		return await runner(args, signal);
 	};
+}
+
+/** Spawn the tmux binary directly (no shell). Not exported: use {@link createTmuxRunner}. */
+const execTmux: TmuxRunner = (args, signal) =>
+	new Promise((resolve, reject) => {
+		execFile("tmux", args, { maxBuffer: 256 * 1024 * 1024, signal, encoding: "utf8" }, (error, stdout, stderr) => {
+			if (!error) {
+				resolve(stdout);
+			} else if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+				reject(new Error("tmux is not installed or not on PATH"));
+			} else {
+				reject(new Error(`tmux ${args[0]} failed: ${(stderr || error.message).trim()}`));
+			}
+		});
+	});
+
+/** The runner used in production: the tmux binary behind the read-only guard. */
+export function createTmuxRunner(): TmuxRunner {
+	return guardRunner(execTmux);
 }
 
 // ---------------------------------------------------------------------------
@@ -101,7 +116,6 @@ export interface PaneInfo {
 	paneId: string;
 	paneActive: boolean;
 	command: string;
-	title: string;
 	height: number;
 	width: number;
 	historySize: number;
@@ -119,7 +133,6 @@ const PANE_FIELDS = [
 	"pane_id",
 	"pane_active",
 	"pane_current_command",
-	"pane_title",
 	"pane_height",
 	"pane_width",
 	"history_size",
@@ -144,13 +157,17 @@ export function parsePaneList(output: string): PaneInfo[] {
 			paneId: f[7]!,
 			paneActive: f[8] === "1",
 			command: f[9]!,
-			title: f[10]!,
-			height: Number(f[11]),
-			width: Number(f[12]),
-			historySize: Number(f[13]),
+			height: Number(f[10]),
+			width: Number(f[11]),
+			historySize: Number(f[12]),
 		});
 	}
 	return panes;
+}
+
+/** Canonical "session:window.pane" label. */
+export function paneLabel(p: PaneInfo): string {
+	return `${p.sessionName}:${p.windowIndex}.${p.paneIndex}`;
 }
 
 /** List every pane on the tmux server. Returns [] when no server is running. */
@@ -163,9 +180,9 @@ export async function listAllPanes(run: TmuxRunner, signal?: AbortSignal): Promi
 	}
 }
 
-export function isNoServerError(error: unknown): boolean {
+function isNoServerError(error: unknown): boolean {
 	const msg = error instanceof Error ? error.message : String(error);
-	return /no server running|error connecting to|failed to connect to server|ENOENT/i.test(msg);
+	return /no server running|error connecting to|failed to connect to server/i.test(msg);
 }
 
 /** Name of the session pi itself runs in, when pi runs inside tmux. */

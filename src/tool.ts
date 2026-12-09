@@ -8,13 +8,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { DEFAULT_LINES, parseLineCount, type LineCount } from "./args.ts";
-import { captureTargets, formatForModel, summarize, type TargetCapture } from "./capture.ts";
+import { DEFAULT_LINES } from "./args.ts";
+import { captureTargets, formatForModel, type TargetCapture } from "./capture.ts";
 import { formatInventory } from "./list.ts";
 import { parseTarget } from "./targets.ts";
 import { listAllPanes, type TmuxRunner } from "./tmux.ts";
 
 export const TOOL_NAME = "tmux_read";
+
+const INTRO = "Read-only capture of tmux panes (tmux_read).";
 
 /** Budget for what the tool returns inline (the full capture is saved to a file). */
 export const TOOL_MAX_LINES = 4000;
@@ -37,9 +39,7 @@ export const TmuxReadParams = Type.Object({
 });
 
 export interface TmuxReadDetails {
-	target?: string;
-	summaries: string[];
-	truncated: boolean;
+	/** Set when the inline result was truncated; the full capture is in this file. */
 	fullOutputPath?: string;
 }
 
@@ -77,6 +77,10 @@ export function fitCaptures(captures: TargetCapture[], maxLines: number, maxByte
 	return { captures: fitted, truncated };
 }
 
+function result(text: string, details: TmuxReadDetails = {}) {
+	return { content: [{ type: "text" as const, text }], details };
+}
+
 export function registerTool(pi: ExtensionAPI, run: TmuxRunner, env: NodeJS.ProcessEnv): void {
 	pi.registerTool({
 		name: TOOL_NAME,
@@ -94,30 +98,20 @@ export function registerTool(pi: ExtensionAPI, run: TmuxRunner, env: NodeJS.Proc
 		parameters: TmuxReadParams,
 		async execute(_toolCallId, params, signal) {
 			if (!params.target) {
-				const text = formatInventory(await listAllPanes(run, signal));
-				return { content: [{ type: "text", text }], details: { summaries: [], truncated: false } satisfies TmuxReadDetails };
+				return result(formatInventory(await listAllPanes(run, signal)));
 			}
-			const lines: LineCount = params.lines === undefined ? DEFAULT_LINES : parseLineCount(String(params.lines));
-			const captures = await captureTargets(run, [parseTarget(params.target)], lines, {
+			const captures = await captureTargets(run, [parseTarget(params.target)], params.lines ?? DEFAULT_LINES, {
 				env,
 				signal,
 				excludePaneIds: env.TMUX_PANE ? [env.TMUX_PANE] : [],
 			});
-			const full = formatForModel(captures);
+			const full = formatForModel(INTRO, captures);
 			const fitted = fitCaptures(captures, TOOL_MAX_LINES, TOOL_MAX_BYTES);
-			const details: TmuxReadDetails = {
-				target: params.target,
-				summaries: captures.map(summarize),
-				truncated: fitted.truncated,
-			};
-			let text = fitted.truncated ? formatForModel(fitted.captures) : full;
-			if (fitted.truncated) {
-				const dir = await mkdtemp(join(tmpdir(), "pi-tmux-reader-"));
-				details.fullOutputPath = join(dir, "capture.txt");
-				await writeFile(details.fullOutputPath, full, "utf8");
-				text += `\n\n[tmux-reader: output truncated to fit; full capture saved to ${details.fullOutputPath}]`;
-			}
-			return { content: [{ type: "text", text }], details };
+			if (!fitted.truncated) return result(full);
+			const fullOutputPath = join(await mkdtemp(join(tmpdir(), "pi-tmux-reader-")), "capture.txt");
+			await writeFile(fullOutputPath, full, "utf8");
+			const text = `${formatForModel(INTRO, fitted.captures)}\n\n[tmux-reader: output truncated to fit; full capture saved to ${fullOutputPath}]`;
+			return result(text, { fullOutputPath });
 		},
 	});
 }

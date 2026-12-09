@@ -12,7 +12,7 @@
  * against window indexes first and falls back to window names. Window names
  * containing "." are handled by trying the whole token as a window first.
  */
-import type { PaneInfo } from "./tmux.ts";
+import { paneLabel, type PaneInfo } from "./tmux.ts";
 
 export interface Selector {
 	/** Session name or $id. Undefined = current session. */
@@ -112,10 +112,6 @@ function matchPane(token: string, panes: PaneInfo[]): PaneInfo | undefined {
 	return undefined;
 }
 
-function paneLabel(p: PaneInfo): string {
-	return `${p.sessionName}:${p.windowIndex}.${p.paneIndex}`;
-}
-
 /**
  * Resolve a selector to concrete panes.
  * @param currentSession session to use when the selector omits one.
@@ -147,10 +143,11 @@ export function resolveTarget(selector: Selector, allPanes: PaneInfo[], currentS
 	const sessionName = sessionPanes[0]!.sessionName;
 
 	if (selector.window === undefined) {
-		if (selector.pane !== undefined) {
-			throw new TargetError(`target "${selector.raw}": a pane needs a window`);
-		}
-		return { scope: "session", label: sessionName, panes: sessionPanes };
+		if (selector.pane === undefined) return { scope: "session", label: sessionName, panes: sessionPanes };
+		// Pane ids are unique per server, so a %id needs no window.
+		const pane = selector.pane.startsWith("%") ? sessionPanes.find((p) => p.paneId === selector.pane) : undefined;
+		if (!pane) throw new TargetError(`target "${selector.raw}": give a window, or a %id pane of session "${sessionName}"`);
+		return { scope: "pane", label: paneLabel(pane), panes: [pane] };
 	}
 
 	let windowPanes = matchWindow(selector.window, sessionPanes);
@@ -158,13 +155,8 @@ export function resolveTarget(selector: Selector, allPanes: PaneInfo[], currentS
 	if (!windowPanes && selector.splitWindowPane) {
 		const dot = selector.window.lastIndexOf(".");
 		if (dot > 0) {
-			const win = selector.window.slice(0, dot);
-			const pane = selector.window.slice(dot + 1);
-			const candidate = matchWindow(win, sessionPanes);
-			if (candidate && (paneToken === undefined || paneToken === pane)) {
-				windowPanes = candidate;
-				paneToken = pane;
-			}
+			windowPanes = matchWindow(selector.window.slice(0, dot), sessionPanes);
+			paneToken = selector.window.slice(dot + 1);
 		}
 	}
 	if (!windowPanes) {
