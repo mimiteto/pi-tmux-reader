@@ -44,6 +44,9 @@ test("line count variants", () => {
 	assert.throws(() => parseLineCount("0"), ArgsError);
 	assert.throws(() => parseLineCount("-5"), ArgsError);
 	assert.throws(() => parseLineCount("abc"), ArgsError);
+	assert.throws(() => parseLineCount(""), ArgsError);
+	assert.throws(() => parseLineCount("99999999999999999999"), ArgsError);
+	assert.equal(parseLineCount("ALL"), "all");
 	assert.throws(() => parseArgs("dev -n"), ArgsError);
 });
 

@@ -103,11 +103,16 @@ test("turn boundaries without a queued prompt do not consume", async () => {
 	const h = harness();
 	await h.command("dev:0");
 	assert.equal(await h.emit("turn_end", turnEnd()), undefined);
-	await h.emit("input", { text: "hi", source: "extension", streamingBehavior: "steer" });
-	assert.equal(await h.emit("turn_end", turnEnd()), undefined);
 	await h.emit("input", { text: "hi", source: "interactive" });
 	assert.equal(await h.emit("turn_end", turnEnd()), undefined);
 	assert.ok(await h.emit("before_agent_start", { messageType: "user", prompt: "x" }));
+});
+
+test("prompts sent by extensions (e.g. a chat bridge) count as the next prompt", async () => {
+	const h = harness();
+	await h.command("dev:0");
+	await h.emit("input", { text: "hi", source: "extension", streamingBehavior: "steer" });
+	assert.ok(await h.emit("turn_end", turnEnd()));
 });
 
 test("a capture taken after a prompt was queued waits for the prompt after that", async () => {
@@ -116,6 +121,29 @@ test("a capture taken after a prompt was queued waits for the prompt after that"
 	await h.command("dev:0");
 	assert.equal(await h.emit("turn_end", turnEnd()), undefined);
 	assert.ok(await h.emit("before_agent_start", { messageType: "user", prompt: "next" }));
+});
+
+test("only captures taken before the queued prompt go with it", async () => {
+	const h = harness();
+	await h.command("dev:0");
+	await h.emit("input", { text: "queued", source: "interactive", streamingBehavior: "steer" });
+	await h.command("ops:1");
+	const r = await h.emit("turn_end", turnEnd());
+	assert.match(r.entries[0].content, /content of %1/);
+	assert.doesNotMatch(r.entries[0].content, /content of %6/);
+	assert.match(h.widgets.at(-1)![0]!, /ops:1/, "later capture still pending");
+	const next = await h.emit("before_agent_start", { messageType: "user", prompt: "next" });
+	assert.match(next.message.content, /content of %6/);
+});
+
+test("a queued prompt that was never delivered stops counting once the agent settles", async () => {
+	const h = harness();
+	await h.command("dev:0");
+	await h.emit("input", { text: "queued", source: "interactive", streamingBehavior: "followUp" });
+	await h.emit("turn_end", turnEnd([], "aborted"));
+	await h.emit("agent_settled", { aborted: true });
+	assert.equal(await h.emit("turn_end", turnEnd()), undefined, "a later custom-message run does not take it");
+	assert.ok(await h.emit("before_agent_start", { messageType: "user", prompt: "resent" }));
 });
 
 test("captures with nothing new are not queued", async () => {

@@ -38,8 +38,9 @@ test("lines: 'all' and numbers", async () => {
 	const { tool, calls } = setup(() => "x\n");
 	await tool.execute("id", { target: "dev:0", lines: "all" }, undefined);
 	assert.equal(calls.at(-1)!.at(-1), "-");
+	calls.length = 0;
 	await tool.execute("id", { target: "dev:0", lines: 5000 }, undefined);
-	assert.equal(calls.at(-1)!.at(-1), "-5000");
+	assert.equal(calls.find((c) => c[0] === "capture-pane")!.at(-1), "-5000");
 });
 
 test("oversized output keeps recent lines per pane and saves the full capture", async () => {

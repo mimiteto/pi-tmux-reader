@@ -43,6 +43,15 @@ test("capturePane does not re-read when the history has nothing more", async () 
 	assert.equal(calls.length, 1);
 });
 
+test("capturePane asks for all of it when the count covers the whole history", async () => {
+	const pane = { ...inventory()[0]!, historySize: 1000 };
+	const { run, calls } = fakeRunner([pane], () => numbered(1500));
+	const c = await capturePane(run, pane, 1000);
+	assert.deepEqual(calls.map((a) => a.at(-1)), ["-"]);
+	assert.equal(c.lineCount, 1000);
+	assert.equal(c.text.split("\n")[0], "line 501");
+});
+
 test("capturePane 'all' reads the full history", async () => {
 	const pane = inventory()[0]!;
 	const { run, calls } = fakeRunner([pane], () => numbered(5));

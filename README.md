@@ -61,7 +61,8 @@ Tab completion suggests subcommands, sessions, windows (by index and by name), p
 
 - **Preload only.** The command captures the panes immediately and holds the snapshot. Nothing goes to the model and no turn starts. A widget above the editor shows what is pending.
 - **Attached to the next prompt.** When you send your next prompt, the captures go with it as a separate message. Each pane is wrapped in a `<tmux_pane …>` block that carries its target, pane id, window name, current command and line counts. The transcript shows a one-line summary. Expand the message to see the full captured text.
-- If the agent is still running when you send that prompt, your prompt is queued. The capture is then added at the turn boundary right before the queued prompt is delivered, so the model gets both in the same turn.
+- If the agent is still running when you send that prompt, your prompt is queued. The capture is then added at the turn boundary right before the queued prompt is delivered, so the model gets both in the same turn. Captures you take after sending the queued prompt wait for the prompt after it.
+- Prompts that other extensions send for you, such as a chat bridge, count as your next prompt.
 - Calling the command several times adds to the pending captures. The next prompt takes all of them, and they are sent once.
 - The captures stay in memory. They are dropped on `/reload`, `/new`, `/resume` and on exit.
 - If pi runs inside tmux, reading a whole session or window skips pi's own pane. Name that pane directly if you want it.

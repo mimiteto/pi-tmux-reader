@@ -13,7 +13,7 @@ export function pane(partial: Partial<PaneInfo> & { sessionName: string; windowI
 		command: "zsh",
 		height: 40,
 		width: 120,
-		historySize: 0,
+		historySize: 100000,
 		...partial,
 	};
 }

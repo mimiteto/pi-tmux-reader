@@ -44,16 +44,18 @@ export async function capturePane(
 	const capture = async (start: string) =>
 		cleanCapture(await run(["capture-pane", "-p", "-J", "-t", pane.paneId, "-S", start], signal));
 	let out: string[];
-	if (lines === "all") {
+	if (lines === "all" || lines >= pane.historySize) {
+		// Asking for at least as many rows as the history holds is asking for all
+		// of it; "-" also keeps huge counts out of tmux's integer range.
 		out = await capture("-");
 	} else {
 		// "-S -N" returns N rows of history plus the screen. Joining wrapped rows
-		// and dropping blank rows at the bottom can leave fewer than N lines; in
-		// that case, if the history holds more, read all of it and keep the tail.
+		// and dropping blank rows at the bottom can leave fewer than N lines; the
+		// history holds more, so read all of it and keep the tail.
 		out = await capture(`-${lines}`);
-		if (out.length < lines && pane.historySize > lines) out = await capture("-");
-		if (out.length > lines) out = out.slice(out.length - lines);
+		if (out.length < lines) out = await capture("-");
 	}
+	if (lines !== "all" && out.length > lines) out = out.slice(out.length - lines);
 	return { pane, text: out.join("\n"), lineCount: out.length };
 }
 

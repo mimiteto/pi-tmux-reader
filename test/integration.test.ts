@@ -21,23 +21,43 @@ try {
 
 const dir = mkdtempSync(join(tmpdir(), "tmux-reader-it-"));
 const env = { ...process.env, TMUX_TMPDIR: dir, TMUX: undefined, TMUX_PANE: undefined };
-// The runner under test inherits process.env.
-const saved = { TMUX_TMPDIR: process.env.TMUX_TMPDIR, TMUX: process.env.TMUX };
 const tmux = (...args: string[]) => execFileSync("tmux", args, { env, encoding: "utf8" });
+
+// The runner under test spawns tmux with process.env, so point that at the private server too.
+const saved = { TMUX_TMPDIR: process.env.TMUX_TMPDIR, TMUX: process.env.TMUX, TMUX_PANE: process.env.TMUX_PANE };
+function restoreEnv() {
+	for (const [key, value] of Object.entries(saved)) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+}
+
+/** Wait until the pane's last line is `lastLine`, so the test does not race the shell. */
+function waitFor(target: string, lastLine: string) {
+	for (let i = 0; i < 100; i++) {
+		if (tmux("capture-pane", "-p", "-t", target).trimEnd().endsWith(lastLine)) return;
+		execFileSync("sleep", ["0.05"]);
+	}
+	throw new Error(`timed out waiting for "${lastLine}" in ${target}`);
+}
 
 before(() => {
 	if (!hasTmux) return;
 	process.env.TMUX_TMPDIR = dir;
 	delete process.env.TMUX;
-	tmux("-f", "/dev/null", "new-session", "-d", "-s", "it", "-n", "first", "-x", "80", "-y", "20");
-	tmux("set-option", "-t", "it", "history-limit", "50000");
+	delete process.env.TMUX_PANE;
+	// history-limit only applies to panes created after it is set.
+	tmux("-f", "/dev/null", "start-server", ";", "set-option", "-g", "history-limit", "50000", ";",
+		"new-session", "-d", "-s", "it", "-n", "first", "-x", "80", "-y", "20");
 	tmux("new-window", "-t", "it:", "-n", "build log");
 	tmux("split-window", "-t", "it:build log");
 	// Print numbered lines in each pane, then wait.
 	tmux("send-keys", "-t", "it:first.0", "seq 1 3000; sleep 600", "Enter");
 	tmux("send-keys", "-t", "it:build log.0", "seq 1 10 | sed 's/^/top-/'; sleep 600", "Enter");
 	tmux("send-keys", "-t", "it:build log.1", "seq 1 10 | sed 's/^/bottom-/'; sleep 600", "Enter");
-	execFileSync("sleep", ["1"]);
+	waitFor("it:first.0", "3000");
+	waitFor("it:build log.0", "top-10");
+	waitFor("it:build log.1", "bottom-10");
 });
 
 after(() => {
@@ -46,8 +66,7 @@ after(() => {
 			tmux("kill-server");
 		} catch {}
 	}
-	process.env.TMUX_TMPDIR = saved.TMUX_TMPDIR;
-	if (saved.TMUX) process.env.TMUX = saved.TMUX;
+	restoreEnv();
 	rmSync(dir, { recursive: true, force: true });
 });
 

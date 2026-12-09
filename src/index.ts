@@ -37,11 +37,12 @@ export function createTmuxReader(deps: TmuxReaderDeps = {}) {
 		/** Captures waiting for the next user prompt. */
 		let pending: TargetCapture[] = [];
 		/**
-		 * Set when a prompt was queued while the agent was busy. That prompt
-		 * does not start a new run, so the captures are attached at the turn
-		 * boundary right before it is delivered.
+		 * Set when a prompt was sent while the agent was busy. That prompt is
+		 * queued instead of starting a run, so the first `count` pending captures
+		 * (those taken before it was sent) are attached at the turn boundary right
+		 * before it is delivered.
 		 */
-		let queuedPrompt: "steer" | "followUp" | undefined;
+		let queued: { mode: "steer" | "followUp"; count: number } | undefined;
 
 		let completionCache: { at: number; panes: Promise<PaneInfo[]> } | undefined;
 		const panesForCompletion = () => {
@@ -69,12 +70,11 @@ export function createTmuxReader(deps: TmuxReaderDeps = {}) {
 			if (ctx.hasUI) ctx.ui.notify(message, level);
 		};
 
-		/** Take the pending captures as a custom message, or undefined when there are none. */
-		const takePending = (ctx: ExtensionContext) => {
-			queuedPrompt = undefined;
-			if (pending.length === 0) return undefined;
-			const captures = pending;
-			pending = [];
+		/** Take the first `count` pending captures as a custom message, or undefined when there are none. */
+		const takePending = (ctx: ExtensionContext, count = pending.length) => {
+			queued = undefined;
+			const captures = pending.splice(0, count);
+			if (captures.length === 0) return undefined;
 			refreshWidget(ctx);
 			return {
 				customType: CUSTOM_TYPE,
@@ -98,7 +98,7 @@ export function createTmuxReader(deps: TmuxReaderDeps = {}) {
 					return;
 				case "clear":
 					pending = [];
-					queuedPrompt = undefined;
+					queued = undefined;
 					refreshWidget(ctx);
 					notify(ctx, "Cleared pending tmux captures.");
 					return;
@@ -148,8 +148,8 @@ export function createTmuxReader(deps: TmuxReaderDeps = {}) {
 
 		// A prompt sent while the agent is busy is queued instead.
 		pi.on("input", async (event) => {
-			if (event.source !== "extension" && event.streamingBehavior && pending.length > 0) {
-				queuedPrompt = queuedPrompt === "steer" ? "steer" : event.streamingBehavior;
+			if (event.streamingBehavior && pending.length > 0) {
+				queued = { mode: queued?.mode === "steer" ? "steer" : event.streamingBehavior, count: pending.length };
 			}
 			return { action: "continue" };
 		});
@@ -158,15 +158,22 @@ export function createTmuxReader(deps: TmuxReaderDeps = {}) {
 		// after a turn without tool calls. Append the captures at that boundary so
 		// they land in the context right before the queued prompt.
 		pi.on("turn_end", async (event, ctx) => {
-			if (!queuedPrompt || event.outcome !== "completed") return undefined;
-			if (queuedPrompt === "followUp" && event.toolResults.length > 0) return undefined;
-			const message = takePending(ctx);
+			if (!queued || event.outcome !== "completed") return undefined;
+			if (queued.mode === "followUp" && event.toolResults.length > 0) return undefined;
+			const message = takePending(ctx, queued.count);
 			return message ? { entries: [...event.entries, { type: "custom_message", ...message }] } : undefined;
+		});
+
+		// Once the agent is idle, any queued prompt was delivered or dropped (an
+		// aborted run puts it back in the editor); the captures then wait for the
+		// next prompt that starts a run.
+		pi.on("agent_settled", async () => {
+			queued = undefined;
 		});
 
 		pi.on("session_shutdown", async (_event, ctx) => {
 			pending = [];
-			queuedPrompt = undefined;
+			queued = undefined;
 			refreshWidget(ctx);
 		});
 	};

@@ -77,10 +77,9 @@ export function tokenize(input: string): string[] {
 	return tokens;
 }
 
-export function parseLineCount(value: string | undefined): LineCount {
-	if (value === undefined || value === "") throw new ArgsError("--lines needs a value (a positive number or 'all')");
+export function parseLineCount(value: string): LineCount {
 	if (value.toLowerCase() === "all") return "all";
-	if (!/^\d+$/.test(value) || Number(value) <= 0) {
+	if (!/^\d+$/.test(value) || Number(value) <= 0 || !Number.isSafeInteger(Number(value))) {
 		throw new ArgsError(`invalid line count "${value}" (expected a positive number or 'all')`);
 	}
 	return Number(value);
